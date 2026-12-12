@@ -28,6 +28,7 @@ import {
 } from './domain'
 import { downloadFile } from './download'
 import { loadData, saveData } from './storage'
+import { applyTheme, readTheme, storeTheme, systemTheme, THEME_KEY, type Theme } from './theme'
 import { buildWorkbook, readFinanceFile } from './workbook'
 
 interface Notice {
@@ -61,6 +62,26 @@ export function App() {
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [limitDrafts, setLimitDrafts] = useState<Record<string, string>>({})
+  const [theme, setTheme] = useState<Theme>(readTheme)
+
+  useEffect(() => {
+    applyTheme(theme)
+  }, [theme])
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = () => {
+      if (!localStorage.getItem(THEME_KEY)) setTheme(systemTheme())
+    }
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [])
+
+  function toggleTheme() {
+    const next: Theme = theme === 'dark' ? 'light' : 'dark'
+    storeTheme(next)
+    setTheme(next)
+  }
 
   useEffect(() => {
     try {
@@ -271,6 +292,15 @@ export function App() {
         <h1>Mis Finanzas</h1>
         <MonthSwitcher month={month} today={today} movements={data.movements} onChange={setMonth} />
         <div className="actions">
+          <button
+            type="button"
+            className="button ghost"
+            aria-pressed={theme === 'dark'}
+            aria-label={theme === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+            onClick={toggleTheme}
+          >
+            {theme === 'dark' ? 'Claro' : 'Oscuro'}
+          </button>
           <label className="button ghost">
             Importar
             <input
