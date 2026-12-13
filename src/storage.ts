@@ -1,10 +1,28 @@
-import { defaultData, roundMoney, sameName, type Budget, type FinanceData, type Movement, type MovementType } from './domain'
+import {
+  defaultData,
+  parseMetodo,
+  roundMoney,
+  sameName,
+  type Budget,
+  type Card,
+  type CardPayment,
+  type FinanceData,
+  type Metodo,
+  type Movement,
+  type MonthBudget,
+  type MovementType,
+  type Recurring,
+} from './domain'
 
 const KEY = 'mis-finanzas-v1'
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object'
+}
+
 function isMovement(value: unknown): value is Movement {
-  if (!value || typeof value !== 'object') return false
-  const movement = value as Movement
+  if (!isObject(value)) return false
+  const movement = value as unknown as Movement
   return (
     typeof movement.id === 'string' &&
     typeof movement.fecha === 'string' &&
@@ -20,8 +38,8 @@ function isMovement(value: unknown): value is Movement {
 }
 
 function isBudget(value: unknown): value is Budget {
-  if (!value || typeof value !== 'object') return false
-  const budget = value as Budget
+  if (!isObject(value)) return false
+  const budget = value as unknown as Budget
   return (
     typeof budget.categoria === 'string' &&
     budget.categoria.trim() !== '' &&
@@ -31,32 +49,126 @@ function isBudget(value: unknown): value is Budget {
   )
 }
 
+function isMonthBudget(value: unknown): value is MonthBudget {
+  if (!isBudget(value)) return false
+  const mes = (value as unknown as MonthBudget).mes
+  return typeof mes === 'string' && /^\d{4}-\d{2}$/.test(mes)
+}
+
+function isDay(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 31
+}
+
+function isCard(value: unknown): value is Card {
+  if (!isObject(value)) return false
+  const card = value as unknown as Card
+  return (
+    typeof card.id === 'string' &&
+    typeof card.nombre === 'string' &&
+    card.nombre.trim() !== '' &&
+    typeof card.limite === 'number' &&
+    Number.isFinite(card.limite) &&
+    card.limite >= 0 &&
+    isDay(card.corte) &&
+    isDay(card.pago)
+  )
+}
+
+function isPayment(value: unknown): value is CardPayment {
+  if (!isObject(value)) return false
+  const payment = value as unknown as CardPayment
+  return (
+    typeof payment.id === 'string' &&
+    typeof payment.tarjetaId === 'string' &&
+    typeof payment.fecha === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(payment.fecha) &&
+    typeof payment.monto === 'number' &&
+    Number.isFinite(payment.monto) &&
+    payment.monto > 0
+  )
+}
+
+function isRecurring(value: unknown): value is Recurring {
+  if (!isObject(value)) return false
+  const rule = value as unknown as Recurring
+  return (
+    typeof rule.id === 'string' &&
+    typeof rule.nombre === 'string' &&
+    rule.nombre.trim() !== '' &&
+    typeof rule.categoria === 'string' &&
+    rule.categoria.trim() !== '' &&
+    typeof rule.monto === 'number' &&
+    Number.isFinite(rule.monto) &&
+    rule.monto > 0 &&
+    isDay(rule.dia) &&
+    typeof rule.activo === 'boolean' &&
+    typeof rule.ultimo === 'string' &&
+    /^\d{4}-\d{2}$/.test(rule.ultimo)
+  )
+}
+
 function mergeBudgets(saved: Budget[]): Budget[] {
-  const merged = defaultData().budgets.map((budget) => {
-    const found = saved.find((item) => sameName(item.categoria, budget.categoria))
-    return found ? { categoria: budget.categoria, limite: roundMoney(found.limite) } : budget
-  })
+  // Solo se conservan los presupuestos que la persona puso. Los de límite cero que
+  // dejaban las versiones anteriores eran relleno, no presupuestos.
+  const merged: Budget[] = []
   for (const item of saved) {
-    if (merged.some((budget) => sameName(budget.categoria, item.categoria))) continue
-    merged.push({ categoria: item.categoria.trim(), limite: roundMoney(item.limite) })
+    const limite = roundMoney(item.limite)
+    if (limite <= 0 || merged.some((budget) => sameName(budget.categoria, item.categoria))) continue
+    merged.push({ categoria: item.categoria.trim(), limite })
   }
   return merged
+}
+
+function list(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : []
+}
+
+function cleanMovement(movement: Movement): Movement {
+  const metodo: Metodo = parseMetodo(movement.metodo) ?? 'efectivo'
+  return {
+    id: movement.id,
+    fecha: movement.fecha,
+    tipo: movement.tipo as MovementType,
+    categoria: movement.categoria,
+    monto: roundMoney(movement.monto),
+    nota: movement.nota,
+    metodo,
+    ...(metodo === 'tarjeta' && typeof movement.tarjetaId === 'string' ? { tarjetaId: movement.tarjetaId } : {}),
+    ...(typeof movement.reglaId === 'string' ? { reglaId: movement.reglaId } : {}),
+  }
 }
 
 export function loadData(): FinanceData {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) return defaultData()
-    const parsed = JSON.parse(raw) as { movements?: unknown; budgets?: unknown }
+    const parsed = JSON.parse(raw) as Record<string, unknown>
     if (!Array.isArray(parsed.movements) || !Array.isArray(parsed.budgets)) return defaultData()
     return {
-      movements: parsed.movements.filter(isMovement).map((movement) => ({
-        ...movement,
-        tipo: movement.tipo as MovementType,
-        monto: roundMoney(movement.monto),
-        nota: movement.nota,
-      })),
+      movements: parsed.movements.filter(isMovement).map(cleanMovement),
       budgets: mergeBudgets(parsed.budgets.filter(isBudget)),
+      monthBudgets: list(parsed.monthBudgets)
+        .filter(isMonthBudget)
+        .map((budget) => ({ mes: budget.mes, categoria: budget.categoria.trim(), limite: roundMoney(budget.limite) })),
+      recurrings: list(parsed.recurrings)
+        .filter(isRecurring)
+        .map((rule) => ({
+          id: rule.id,
+          nombre: rule.nombre,
+          categoria: rule.categoria,
+          monto: roundMoney(rule.monto),
+          dia: rule.dia,
+          metodo: parseMetodo(rule.metodo) ?? 'efectivo',
+          ...(typeof rule.tarjetaId === 'string' ? { tarjetaId: rule.tarjetaId } : {}),
+          activo: rule.activo,
+          ultimo: rule.ultimo,
+        })),
+      cards: list(parsed.cards)
+        .filter(isCard)
+        .map((card) => ({ ...card, limite: roundMoney(card.limite) })),
+      payments: list(parsed.payments)
+        .filter(isPayment)
+        .map((payment) => ({ ...payment, monto: roundMoney(payment.monto) })),
     }
   } catch {
     return defaultData()

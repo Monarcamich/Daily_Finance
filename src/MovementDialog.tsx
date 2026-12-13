@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
-import type { MovementType } from './domain'
+import { MethodFields } from './MethodFields'
+import type { Card, Metodo, MovementType } from './domain'
 
 export interface Draft {
   id: string | null
@@ -8,18 +9,21 @@ export interface Draft {
   categoria: string
   fecha: string
   nota: string
+  metodo: Metodo
+  tarjetaId: string
 }
 
 interface MovementDialogProps {
   draft: Draft
   categories: string[]
+  cards: Card[]
   error: string | null
   onChange: (draft: Draft) => void
   onClose: () => void
   onSubmit: () => void
 }
 
-export function MovementDialog({ draft, categories, error, onChange, onClose, onSubmit }: MovementDialogProps) {
+export function MovementDialog({ draft, categories, cards, error, onChange, onClose, onSubmit }: MovementDialogProps) {
   const montoRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -91,6 +95,13 @@ export function MovementDialog({ draft, categories, error, onChange, onClose, on
             ))}
           </select>
         </label>
+        <MethodFields
+          metodo={draft.metodo}
+          tarjetaId={draft.tarjetaId}
+          cards={cards}
+          allowCredit={draft.tipo === 'gasto'}
+          onChange={(metodo, tarjetaId) => onChange({ ...draft, metodo, tarjetaId })}
+        />
         <label className="field">
           Fecha
           <input type="date" value={draft.fecha} onChange={(event) => onChange({ ...draft, fecha: event.target.value })} />
