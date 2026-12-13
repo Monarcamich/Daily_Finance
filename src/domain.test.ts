@@ -51,7 +51,7 @@ test('el csv conserva comas, comillas y no evalúa fórmulas', () => {
   })
   const csv = toCsv(data.movements)
   const table = parseCsv(csv)
-  assert.deepEqual(table.headers, ['fecha', 'tipo', 'categoria', 'monto', 'nota'])
+  assert.deepEqual(table.headers, ['fecha', 'tipo', 'categoria', 'monto', 'nota', 'metodo', 'tarjeta'])
   const rows = table.rows.map((row) => movementFromRow(row))
   assert.equal(rows[0]?.nota, '=1+1')
   assert.equal(rows[1]?.nota, 'Tacos, "dobles"')
@@ -69,7 +69,15 @@ test('acepta csv separado por punto y coma', () => {
 test('no duplica un movimiento idéntico y actualiza el presupuesto', () => {
   let n = 0
   const current = defaultData()
-  const row = { fecha: '2026-12-12', tipo: 'gasto' as const, categoria: 'comida', monto: 85, nota: 'Tacos' }
+  const row = {
+    fecha: '2026-12-12',
+    tipo: 'gasto' as const,
+    categoria: 'comida',
+    monto: 85,
+    nota: 'Tacos',
+    metodo: 'efectivo' as const,
+    tarjeta: '',
+  }
   const first = applyImport(current, [row, null], [{ categoria: 'Comida', limite: 2000 }], () => `id-${n++}`)
   assert.equal(first.added, 1)
   assert.equal(first.skipped, 1)

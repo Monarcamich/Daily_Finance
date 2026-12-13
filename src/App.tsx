@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ChangeEvent } from 'react'
+import { BudgetPanel } from './BudgetPanel'
 import { AmountHistogram, DailyChart } from './Charts'
+import { CardsPanel } from './CardsPanel'
+import { ComparePanel } from './ComparePanel'
+import { Confirm } from './Confirm'
 import { MovementDialog, type Draft } from './MovementDialog'
 import { MonthSwitcher } from './MonthCalendar'
+import { RecurringPanel } from './RecurringPanel'
+import { defaultCompare } from './compare'
 import {
+  METODOS,
   applyImport,
-  budgetCategories,
-  budgetStatus,
+  cardName,
   categoriesFor,
   dailySpending,
   expenseHistogram,
@@ -14,19 +20,24 @@ import {
   formatDay,
   formatMoney,
   importMessage,
+  metodoLabel,
+  metodoOf,
   monthLabel,
   movementsInMonth,
   parseFecha,
   parseMonto,
   roundMoney,
   spentByCategory,
+  spentByMetodo,
   summarize,
   todayISO,
   toCsv,
+  type Metodo,
   type Movement,
   type MovementType,
 } from './domain'
 import { downloadFile } from './download'
+import { applyRecurring } from './recurring'
 import { loadData, saveData } from './storage'
 import { applyTheme, readTheme, storeTheme, systemTheme, THEME_KEY, type Theme } from './theme'
 import { buildWorkbook, readFinanceFile } from './workbook'
@@ -36,12 +47,14 @@ interface Notice {
   text: string
 }
 
-type Panel = 'resumen' | 'movimientos' | 'presupuesto' | 'graficos'
+type Panel = 'resumen' | 'movimientos' | 'presupuesto' | 'fijos' | 'tarjetas' | 'graficos'
 
 const PANELS: { id: Panel; label: string }[] = [
   { id: 'resumen', label: 'Resumen' },
   { id: 'movimientos', label: 'Movimientos' },
   { id: 'presupuesto', label: 'Presupuesto' },
+  { id: 'fijos', label: 'Fijos' },
+  { id: 'tarjetas', label: 'Tarjetas' },
   { id: 'graficos', label: 'Gráficos' },
 ]
 
@@ -49,19 +62,48 @@ function isTipoFilter(value: string): value is 'todos' | MovementType {
   return value === 'todos' || value === 'gasto' || value === 'ingreso'
 }
 
+function isMetodoFilter(value: string): value is 'todos' | Metodo {
+  return value === 'todos' || METODOS.some((item) => item.id === value)
+}
+
+function fixedMessage(count: number): string {
+  return count === 1 ? 'Se anotó 1 gasto fijo.' : `Se anotaron ${count} gastos fijos.`
+}
+
+function SunIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4" />
+    </svg>
+  )
+}
+
+function MoonIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" />
+    </svg>
+  )
+}
+
 export function App() {
   const today = todayISO()
   const currentMonth = today.slice(0, 7)
-  const [data, setData] = useState(() => loadData())
+  const [boot] = useState(() => applyRecurring(loadData(), todayISO()))
+  const [data, setData] = useState(boot.data)
   const [month, setMonth] = useState(currentMonth)
   const [panel, setPanel] = useState<Panel>('resumen')
   const [tipoFilter, setTipoFilter] = useState<'todos' | MovementType>('todos')
+  const [metodoFilter, setMetodoFilter] = useState<'todos' | Metodo>('todos')
   const [category, setCategory] = useState('todas')
   const [draft, setDraft] = useState<Draft | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
-  const [notice, setNotice] = useState<Notice | null>(null)
-  const [limitDrafts, setLimitDrafts] = useState<Record<string, string>>({})
+  const [notice, setNotice] = useState<Notice | null>(() =>
+    boot.created > 0 ? { id: Date.now(), text: fixedMessage(boot.created) } : null,
+  )
+  const [compareMonths, setCompareMonths] = useState(() => defaultCompare(currentMonth))
   const [theme, setTheme] = useState<Theme>(readTheme)
 
   useEffect(() => {
@@ -102,7 +144,7 @@ export function App() {
 
   useEffect(() => {
     setPendingDelete(null)
-  }, [month, tipoFilter, category])
+  }, [month, tipoFilter, metodoFilter, category])
 
   const notify = useCallback((text: string) => {
     setNotice({ id: Date.now(), text })
@@ -113,19 +155,30 @@ export function App() {
     setFormError(null)
   }, [])
 
+  const pendingMovement = pendingDelete ? data.movements.find((item) => item.id === pendingDelete) : undefined
   const monthMovements = movementsInMonth(data, month)
   const summary = summarize(data, month, today)
   const spent = spentByCategory(data, month)
+  const byMetodo = spentByMetodo(data, month)
   const options = filterOptions(monthMovements, tipoFilter)
   const categoryActive = options.some((option) => option.value === category) ? category : 'todas'
   const visible = monthMovements.filter((movement) => {
     if (tipoFilter !== 'todos' && movement.tipo !== tipoFilter) return false
+    if (metodoFilter !== 'todos' && metodoOf(movement) !== metodoFilter) return false
     if (categoryActive === 'todas') return true
     return `${movement.tipo}:${movement.categoria}` === categoryActive
   })
   const maxCategory = summary.byCategory[0]?.monto ?? 0
+  const maxMetodo = byMetodo[0]?.monto ?? 0
   const days = dailySpending(data, month)
   const bins = expenseHistogram(monthMovements)
+
+  function methodTag(movement: Movement): string | null {
+    const metodo = metodoOf(movement)
+    if (metodo === 'efectivo') return null
+    if (metodo === 'tarjeta') return cardName(data.cards, movement.tarjetaId) || metodoLabel(metodo)
+    return metodoLabel(metodo)
+  }
 
   function openCreate() {
     setPendingDelete(null)
@@ -137,6 +190,8 @@ export function App() {
       categoria: 'Comida',
       fecha: today,
       nota: '',
+      metodo: 'efectivo',
+      tarjetaId: '',
     })
   }
 
@@ -150,6 +205,8 @@ export function App() {
       categoria: movement.categoria,
       fecha: movement.fecha,
       nota: movement.nota,
+      metodo: metodoOf(movement),
+      tarjetaId: movement.tarjetaId ?? '',
     })
   }
 
@@ -158,7 +215,10 @@ export function App() {
     let resolved = next
     if (next.tipo !== draft.tipo) {
       const choices = categoriesFor(next.tipo, data)
-      if (!choices.includes(next.categoria)) resolved = { ...next, categoria: choices[0] ?? next.categoria }
+      if (!choices.includes(next.categoria)) resolved = { ...resolved, categoria: choices[0] ?? next.categoria }
+      if (next.tipo === 'ingreso' && resolved.metodo === 'tarjeta') {
+        resolved = { ...resolved, metodo: 'efectivo', tarjetaId: '' }
+      }
     }
     setDraft(resolved)
     setFormError(null)
@@ -181,6 +241,11 @@ export function App() {
       setFormError('Elige una categoría.')
       return
     }
+    if (draft.metodo === 'tarjeta' && !data.cards.some((card) => card.id === draft.tarjetaId)) {
+      setFormError('Elige la tarjeta.')
+      return
+    }
+    const existing = draft.id ? data.movements.find((item) => item.id === draft.id) : undefined
     const movement: Movement = {
       id: draft.id ?? crypto.randomUUID(),
       fecha,
@@ -188,6 +253,9 @@ export function App() {
       categoria,
       monto: roundMoney(monto),
       nota: draft.nota.trim(),
+      metodo: draft.metodo,
+      ...(draft.metodo === 'tarjeta' ? { tarjetaId: draft.tarjetaId } : {}),
+      ...(existing?.reglaId ? { reglaId: existing.reglaId } : {}),
     }
     setData((current) => ({
       ...current,
@@ -208,41 +276,6 @@ export function App() {
     setPendingDelete(null)
   }
 
-  function setLimit(categoria: string, limite: number) {
-    setData((current) => ({
-      ...current,
-      budgets: current.budgets.some((budget) => budget.categoria === categoria)
-        ? current.budgets.map((budget) => (budget.categoria === categoria ? { ...budget, limite } : budget))
-        : [...current.budgets, { categoria, limite }],
-    }))
-  }
-
-  function limitValue(categoria: string, limite: number) {
-    if (Object.prototype.hasOwnProperty.call(limitDrafts, categoria)) return limitDrafts[categoria]
-    return limite > 0 ? String(limite) : ''
-  }
-
-  function onLimitChange(categoria: string, raw: string) {
-    if (raw !== '' && !/^\d*([.,]\d{0,2})?$/.test(raw)) return
-    setLimitDrafts((current) => ({ ...current, [categoria]: raw }))
-    if (raw === '' || raw === '.' || raw === ',') {
-      setLimit(categoria, 0)
-      return
-    }
-    const parsed = parseMonto(raw)
-    if (parsed == null) return
-    setLimit(categoria, roundMoney(parsed))
-  }
-
-  function clearLimitDraft(categoria: string) {
-    setLimitDrafts((current) => {
-      if (!(categoria in current)) return current
-      const next = { ...current }
-      delete next[categoria]
-      return next
-    })
-  }
-
   async function onImport(event: ChangeEvent<HTMLInputElement>) {
     const input = event.currentTarget
     const file = input.files?.[0]
@@ -250,13 +283,15 @@ export function App() {
     if (!file) return
     try {
       const parsed = readFinanceFile(await file.arrayBuffer(), file.name)
-      const outcome = applyImport(data, parsed.movements, parsed.budgets)
-      setData(outcome.data)
+      const outcome = applyImport(data, parsed.movements, parsed.budgets, undefined, parsed.extras, today)
+      const recurring = applyRecurring(outcome.data, today)
+      setData(recurring.data)
       if (outcome.added > 0) {
         const newest = outcome.data.movements.reduce((best, item) => (item.fecha > best ? item.fecha : best), '')
         if (newest) setMonth(newest.slice(0, 7))
       }
-      notify(importMessage(outcome))
+      const extra = recurring.created > 0 ? ` ${fixedMessage(recurring.created)}` : ''
+      notify(`${importMessage(outcome)}${extra}`)
     } catch {
       notify('No pude leer ese archivo. Usa un CSV o un Excel (.xlsx).')
     }
@@ -271,7 +306,7 @@ export function App() {
 
   function exportCsv(target: EventTarget | null) {
     closeMenu(target)
-    downloadFile('movimientos.csv', new Blob([toCsv(data.movements)], { type: 'text/csv;charset=utf-8' }))
+    downloadFile('movimientos.csv', new Blob([toCsv(data.movements, data.cards)], { type: 'text/csv;charset=utf-8' }))
   }
 
   function exportExcel(target: EventTarget | null) {
@@ -294,12 +329,13 @@ export function App() {
         <div className="actions">
           <button
             type="button"
-            className="button ghost"
+            className="icon-toggle"
             aria-pressed={theme === 'dark'}
             aria-label={theme === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+            title={theme === 'dark' ? 'Modo claro' : 'Modo oscuro'}
             onClick={toggleTheme}
           >
-            {theme === 'dark' ? 'Claro' : 'Oscuro'}
+            {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
           </button>
           <label className="button ghost">
             Importar
@@ -316,11 +352,11 @@ export function App() {
               <p className="export-note">Todo lo que llevas anotado</p>
               <button type="button" onClick={(event) => exportCsv(event.currentTarget)}>
                 CSV
-                <small>movimientos.csv</small>
+                <small>Solo movimientos</small>
               </button>
               <button type="button" onClick={(event) => exportExcel(event.currentTarget)}>
                 Excel
-                <small>mis-finanzas.xlsx</small>
+                <small>Movimientos, presupuestos, fijos y tarjetas</small>
               </button>
             </div>
           </details>
@@ -408,63 +444,42 @@ export function App() {
             </ul>
           )}
         </section>
+        {byMetodo.length > 0 ? (
+          <section className="card chart" aria-labelledby="method-title">
+            <div className="card-head">
+              <h2 id="method-title">Gastos por método de pago</h2>
+            </div>
+            <ul className="bars">
+              {byMetodo.map((row) => (
+                <li key={`${month}-${row.metodo}-${row.monto}`}>
+                  <div className="bar-label">
+                    <span>{metodoLabel(row.metodo)}</span>
+                    <span>{formatMoney(row.monto)}</span>
+                  </div>
+                  <div className="track">
+                    <div
+                      className="fill"
+                      style={{ width: `${maxMetodo > 0 ? (row.monto / maxMetodo) * 100 : 0}%` }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
       </>
       ) : null}
 
       {panel === 'presupuesto' ? (
-        <section className="card budgets" aria-labelledby="budget-title">
-          <div className="card-head">
-            <h2 id="budget-title">Presupuesto</h2>
-            <p>Uso del mes contra tu límite mensual.</p>
-          </div>
-          <ul className="budget-list">
-            {budgetCategories(data).map((categoria) => {
-              const limite = data.budgets.find((budget) => budget.categoria === categoria)?.limite ?? 0
-              const used = spent.get(categoria) ?? 0
-              const ratio = limite > 0 ? used / limite : 0
-              const status = limite <= 0 ? 'none' : used > limite ? 'over' : ratio >= 0.8 ? 'warn' : 'ok'
-              const note = budgetStatus(used, limite)
-              return (
-                <li key={categoria}>
-                  <div className="budget-top">
-                    <span>{categoria}</span>
-                    <span>{limite > 0 ? `${formatMoney(used)} de ${formatMoney(limite)}` : formatMoney(used)}</span>
-                  </div>
-                  {limite > 0 ? (
-                    <div
-                      className="track"
-                      role="meter"
-                      aria-label={`Uso de ${categoria}`}
-                      aria-valuemin={0}
-                      aria-valuemax={Math.max(limite, used)}
-                      aria-valuenow={used}
-                      aria-valuetext={note}
-                    >
-                      <div className={`fill ${status}`} style={{ width: `${Math.min(100, ratio * 100)}%` }} />
-                    </div>
-                  ) : null}
-                  <div className="budget-meta">
-                    <p className={`budget-note ${status}`}>{note}</p>
-                    <label className="budget-edit">
-                      <span>Límite</span>
-                      <span className="money-input">
-                        <span aria-hidden="true">$</span>
-                        <input
-                          aria-label={`Límite de ${categoria}`}
-                          inputMode="decimal"
-                          placeholder="Sin límite"
-                          value={limitValue(categoria, limite)}
-                          onChange={(event) => onLimitChange(categoria, event.target.value)}
-                          onBlur={() => clearLimitDraft(categoria)}
-                        />
-                      </span>
-                    </label>
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
-        </section>
+        <BudgetPanel data={data} month={month} spent={spent} onChange={setData} />
+      ) : null}
+
+      {panel === 'fijos' ? (
+        <RecurringPanel data={data} today={today} onChange={setData} notify={notify} />
+      ) : null}
+
+      {panel === 'tarjetas' ? (
+        <CardsPanel data={data} today={today} onChange={setData} notify={notify} />
       ) : null}
 
       {panel === 'movimientos' ? (
@@ -498,6 +513,22 @@ export function App() {
                 ))}
               </select>
             </label>
+            <label>
+              Método
+              <select
+                value={metodoFilter}
+                onChange={(event) => {
+                  if (isMetodoFilter(event.target.value)) setMetodoFilter(event.target.value)
+                }}
+              >
+                <option value="todos">Todos</option>
+                {METODOS.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           {visible.length === 0 ? (
             <div className="empty-block">
@@ -510,38 +541,32 @@ export function App() {
             </div>
           ) : (
             <ul className="moves">
-              {visible.map((movement) => (
-                <li key={movement.id} className={pendingDelete === movement.id ? 'pending' : undefined}>
-                  <time dateTime={movement.fecha}>{formatDay(movement.fecha, today)}</time>
-                  <span className="pill">{movement.categoria}</span>
-                  <span className="note">{movement.nota || 'Sin nota'}</span>
-                  <span className={movement.tipo === 'gasto' ? 'amt neg' : 'amt pos'}>
-                    {movement.tipo === 'gasto' ? '−' : '+'}
-                    {formatMoney(movement.monto)}
-                  </span>
-                  <span className="row-actions">
-                    {pendingDelete === movement.id ? (
-                      <>
-                        <button type="button" className="danger" onClick={() => remove(movement.id)}>
-                          ¿Borrar?
-                        </button>
-                        <button type="button" onClick={() => setPendingDelete(null)}>
-                          Cancelar
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button type="button" onClick={() => openEdit(movement)}>
-                          Editar
-                        </button>
-                        <button type="button" onClick={() => setPendingDelete(movement.id)}>
-                          Borrar
-                        </button>
-                      </>
-                    )}
-                  </span>
-                </li>
-              ))}
+              {visible.map((movement) => {
+                const tag = methodTag(movement)
+                return (
+                  <li key={movement.id} className={pendingDelete === movement.id ? 'pending' : undefined}>
+                    <time dateTime={movement.fecha}>{formatDay(movement.fecha, today)}</time>
+                    <span className="pill">{movement.categoria}</span>
+                    <span className="note">
+                      <span className="note-text">{movement.nota || 'Sin nota'}</span>
+                      {tag ? <span className="tag">{tag}</span> : null}
+                      {movement.reglaId ? <span className="tag">Fijo</span> : null}
+                    </span>
+                    <span className={movement.tipo === 'gasto' ? 'amt neg' : 'amt pos'}>
+                      {movement.tipo === 'gasto' ? '−' : '+'}
+                      {formatMoney(movement.monto)}
+                    </span>
+                    <span className="row-actions">
+                      <button type="button" onClick={() => openEdit(movement)}>
+                        Editar
+                      </button>
+                      <button type="button" onClick={() => setPendingDelete(movement.id)}>
+                        Borrar
+                      </button>
+                    </span>
+                  </li>
+                )
+              })}
             </ul>
           )}
         </section>
@@ -563,6 +588,7 @@ export function App() {
             </div>
             <AmountHistogram bins={bins} />
           </section>
+          <ComparePanel data={data} today={today} months={compareMonths} onChange={setCompareMonths} />
         </div>
       ) : null}
       </div>
@@ -571,10 +597,19 @@ export function App() {
         <MovementDialog
           draft={draft}
           categories={dialogCategories}
+          cards={data.cards}
           error={formError}
           onChange={updateDraft}
           onClose={closeDialog}
           onSubmit={saveDraft}
+        />
+      ) : null}
+      {pendingMovement ? (
+        <Confirm
+          title="¿Borrar este movimiento?"
+          message={`Se borrará ${pendingMovement.nota ? `“${pendingMovement.nota}”` : pendingMovement.categoria} por ${formatMoney(pendingMovement.monto)} (${formatDay(pendingMovement.fecha, today)}). No se puede deshacer.`}
+          onConfirm={() => remove(pendingMovement.id)}
+          onCancel={() => setPendingDelete(null)}
         />
       ) : null}
       {notice ? (

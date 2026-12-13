@@ -1,4 +1,5 @@
 export type MovementType = 'gasto' | 'ingreso'
+export type Metodo = 'efectivo' | 'debito' | 'transferencia' | 'tarjeta'
 
 export interface Movement {
   id: string
@@ -7,6 +8,9 @@ export interface Movement {
   categoria: string
   monto: number
   nota: string
+  metodo?: Metodo
+  tarjetaId?: string
+  reglaId?: string
 }
 
 export interface Budget {
@@ -14,9 +18,46 @@ export interface Budget {
   limite: number
 }
 
+export interface MonthBudget {
+  mes: string
+  categoria: string
+  limite: number
+}
+
+export interface Card {
+  id: string
+  nombre: string
+  limite: number
+  corte: number
+  pago: number
+}
+
+export interface CardPayment {
+  id: string
+  tarjetaId: string
+  fecha: string
+  monto: number
+}
+
+export interface Recurring {
+  id: string
+  nombre: string
+  categoria: string
+  monto: number
+  dia: number
+  metodo: Metodo
+  tarjetaId?: string
+  activo: boolean
+  ultimo: string
+}
+
 export interface FinanceData {
   movements: Movement[]
   budgets: Budget[]
+  monthBudgets: MonthBudget[]
+  recurrings: Recurring[]
+  cards: Card[]
+  payments: CardPayment[]
 }
 
 export interface ParsedMovement {
@@ -25,6 +66,39 @@ export interface ParsedMovement {
   categoria: string
   monto: number
   nota: string
+  metodo: Metodo
+  tarjeta: string
+}
+
+export interface ParsedCard {
+  nombre: string
+  limite: number
+  corte: number
+  pago: number
+}
+
+export interface ParsedPayment {
+  fecha: string
+  tarjeta: string
+  monto: number
+}
+
+export interface ParsedRecurring {
+  nombre: string
+  categoria: string
+  monto: number
+  dia: number
+  metodo: Metodo
+  tarjeta: string
+  activo: boolean
+  ultimo: string | null
+}
+
+export interface ImportExtras {
+  monthBudgets?: Array<MonthBudget | null> | null
+  cards?: Array<ParsedCard | null> | null
+  payments?: Array<ParsedPayment | null> | null
+  recurrings?: Array<ParsedRecurring | null> | null
 }
 
 export interface ImportOutcome {
@@ -33,7 +107,18 @@ export interface ImportOutcome {
   duplicated: number
   skipped: number
   budgetsUpdated: boolean
+  cardsAdded: number
+  cardsInferred: number
+  paymentsAdded: number
+  recurringsAdded: number
 }
+
+export const METODOS: { id: Metodo; label: string }[] = [
+  { id: 'efectivo', label: 'Efectivo' },
+  { id: 'debito', label: 'Débito' },
+  { id: 'transferencia', label: 'Transferencia' },
+  { id: 'tarjeta', label: 'Tarjeta de crédito' },
+]
 
 export interface FilterOption {
   value: string
@@ -60,8 +145,12 @@ export const EXPENSE_CATEGORIES = [
 
 export const INCOME_CATEGORIES = ['Mesada', 'Extra', 'Otros'] as const
 
-export const MOVEMENT_HEADERS = ['fecha', 'tipo', 'categoria', 'monto', 'nota'] as const
+export const MOVEMENT_HEADERS = ['fecha', 'tipo', 'categoria', 'monto', 'nota', 'metodo', 'tarjeta'] as const
 export const BUDGET_HEADERS = ['categoria', 'limite'] as const
+export const MONTH_BUDGET_HEADERS = ['mes', 'categoria', 'limite'] as const
+export const CARD_HEADERS = ['nombre', 'limite', 'corte', 'pago'] as const
+export const PAYMENT_HEADERS = ['fecha', 'tarjeta', 'monto'] as const
+export const RECURRING_HEADERS = ['nombre', 'categoria', 'monto', 'dia', 'metodo', 'tarjeta', 'activo', 'ultimo'] as const
 
 const EXPENSE_COLORS = ['#c45c26', '#2b6f8f', '#6d5a8f', '#1f6b4a', '#a15c7a', '#3e7d72', '#8a8175']
 const INCOME_COLORS = ['#1f6b4a', '#2b6f8f', '#8a8175']
@@ -89,8 +178,54 @@ export function roundMoney(value: number): number {
 export function defaultData(): FinanceData {
   return {
     movements: [],
-    budgets: EXPENSE_CATEGORIES.map((categoria) => ({ categoria, limite: 0 })),
+    budgets: [],
+    monthBudgets: [],
+    recurrings: [],
+    cards: [],
+    payments: [],
   }
+}
+
+export function metodoOf(movement: { metodo?: Metodo }): Metodo {
+  return movement.metodo ?? 'efectivo'
+}
+
+export function metodoLabel(metodo: Metodo): string {
+  return METODOS.find((item) => item.id === metodo)?.label ?? 'Efectivo'
+}
+
+export function parseMetodo(value: unknown): Metodo | null {
+  if (value == null) return null
+  const text = normalizeKey(String(value))
+  if (['efectivo', 'cash'].includes(text)) return 'efectivo'
+  if (['debito', 'debit', 'tarjeta de debito'].includes(text)) return 'debito'
+  if (['transferencia', 'transfer', 'spei', 'deposito'].includes(text)) return 'transferencia'
+  if (['tarjeta', 'credito', 'credit', 'tarjeta de credito', 'tarjeta de crédito'].includes(text)) return 'tarjeta'
+  return null
+}
+
+export function daysInMonth(key: string): number {
+  const [year, month] = key.split('-').map(Number)
+  return new Date(year, month, 0).getDate()
+}
+
+export function dayInMonth(key: string, dia: number): string {
+  const day = Math.min(Math.max(1, Math.trunc(dia)), daysInMonth(key))
+  return `${key}-${String(day).padStart(2, '0')}`
+}
+
+export function daysBetween(from: string, to: string): number {
+  const [fy, fm, fd] = from.split('-').map(Number)
+  const [ty, tm, td] = to.split('-').map(Number)
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(fy, fm - 1, fd)) / 86400000)
+}
+
+export function monthShortLabel(key: string): string {
+  const [year, month] = key.split('-').map(Number)
+  const short = new Intl.DateTimeFormat('es-MX', { month: 'short' })
+    .format(new Date(year, month - 1, 1))
+    .replace('.', '')
+  return `${short.charAt(0).toLocaleUpperCase('es-MX')}${short.slice(1)} ${year}`
 }
 
 export function todayISO(date = new Date()): string {
@@ -167,12 +302,95 @@ export function categoriesFor(tipo: MovementType, data: FinanceData): string[] {
   }
   if (tipo === 'gasto') {
     for (const budget of data.budgets) add(budget.categoria)
+    for (const budget of data.monthBudgets) add(budget.categoria)
+    for (const rule of data.recurrings) add(rule.categoria)
   }
   return [...base, ...extras]
 }
 
 export function budgetCategories(data: FinanceData): string[] {
   return categoriesFor('gasto', data)
+}
+
+export function budgetedCategories(data: FinanceData, key: string): string[] {
+  return budgetCategories(data).filter(
+    (categoria) =>
+      data.budgets.some((budget) => sameName(budget.categoria, categoria)) ||
+      data.monthBudgets.some((budget) => budget.mes === key && sameName(budget.categoria, categoria)),
+  )
+}
+
+export function effectiveLimit(data: FinanceData, key: string, categoria: string): { limite: number; propio: boolean } {
+  const own = data.monthBudgets.find((budget) => budget.mes === key && sameName(budget.categoria, categoria))
+  if (own) return { limite: own.limite, propio: true }
+  const fixed = data.budgets.find((budget) => sameName(budget.categoria, categoria))
+  return { limite: fixed?.limite ?? 0, propio: false }
+}
+
+export function setFixedLimit(data: FinanceData, categoria: string, limite: number): FinanceData {
+  const value = roundMoney(Math.max(0, limite))
+  const exists = data.budgets.some((budget) => sameName(budget.categoria, categoria))
+  return {
+    ...data,
+    budgets: exists
+      ? data.budgets.map((budget) => (sameName(budget.categoria, categoria) ? { ...budget, limite: value } : budget))
+      : [...data.budgets, { categoria: categoria.trim(), limite: value }],
+  }
+}
+
+export function setMonthLimit(data: FinanceData, key: string, categoria: string, limite: number | null): FinanceData {
+  const rest = data.monthBudgets.filter((budget) => !(budget.mes === key && sameName(budget.categoria, categoria)))
+  if (limite == null) return { ...data, monthBudgets: rest }
+  return {
+    ...data,
+    monthBudgets: [...rest, { mes: key, categoria: categoria.trim(), limite: roundMoney(Math.max(0, limite)) }],
+  }
+}
+
+/**
+ * Crea un presupuesto para `mes`. Con alcance "fijo" se repite cada mes; con "mes" solo vale en ese mes.
+ * La categoría puede ser una existente o una nueva escrita por la persona.
+ */
+export function addBudget(
+  data: FinanceData,
+  nombre: string,
+  limite: number | null,
+  alcance: 'fijo' | 'mes',
+  mes: string,
+): { data: FinanceData; error: string | null } {
+  const name = nombre.trim().replace(/\s+/g, ' ')
+  if (!name) return { data, error: 'Elige o escribe una categoría.' }
+  if (name.length > 28) return { data, error: 'Usa un nombre más corto (28 letras o menos).' }
+  if (limite == null || limite <= 0) return { data, error: 'Escribe un límite mayor que cero.' }
+  const categoria = budgetCategories(data).find((item) => sameName(item, name)) ?? name
+  if (budgetedCategories(data, mes).some((item) => sameName(item, categoria))) {
+    return { data, error: 'Esa categoría ya tiene presupuesto. Cámbialo en la lista.' }
+  }
+  return {
+    data: alcance === 'fijo' ? setFixedLimit(data, categoria, limite) : setMonthLimit(data, mes, categoria, limite),
+    error: null,
+  }
+}
+
+/** Quita el presupuesto fijo y los de cada mes de una categoría. Los movimientos no se tocan. */
+export function removeBudget(data: FinanceData, categoria: string): FinanceData {
+  return {
+    ...data,
+    budgets: data.budgets.filter((budget) => !sameName(budget.categoria, categoria)),
+    monthBudgets: data.monthBudgets.filter((budget) => !sameName(budget.categoria, categoria)),
+  }
+}
+
+export function spentByMetodo(data: FinanceData, key: string): { metodo: Metodo; monto: number }[] {
+  const totals = new Map<Metodo, number>()
+  for (const movement of movementsInMonth(data, key)) {
+    if (movement.tipo !== 'gasto') continue
+    const metodo = metodoOf(movement)
+    totals.set(metodo, (totals.get(metodo) ?? 0) + movement.monto)
+  }
+  return [...totals.entries()]
+    .map(([metodo, monto]) => ({ metodo, monto: roundMoney(monto) }))
+    .sort((a, b) => b.monto - a.monto)
 }
 
 export function movementsInMonth(data: FinanceData, key: string): Movement[] {
@@ -306,30 +524,81 @@ function canonical(name: string, options: string[]): string {
   return options.find((option) => sameName(option, name)) ?? name.trim()
 }
 
+export function recurringKey(rule: { nombre: string; categoria: string; monto: number; dia: number }): string {
+  return [
+    normalizeKey(rule.nombre),
+    normalizeKey(rule.categoria),
+    roundMoney(rule.monto).toFixed(2),
+    rule.dia,
+  ].join('|')
+}
+
+function paymentKey(tarjetaId: string, fecha: string, monto: number): string {
+  return `${tarjetaId}|${fecha}|${roundMoney(monto).toFixed(2)}`
+}
+
 export function applyImport(
   current: FinanceData,
   movements: Array<ParsedMovement | null>,
   budgets: Array<Budget | null> | null,
   createId: () => string = () => crypto.randomUUID(),
+  extras: ImportExtras = {},
+  today: string = todayISO(),
 ): ImportOutcome {
   const next = current.movements.slice()
   const seen = new Set(next.map(movementKey))
+  const cards = current.cards.map((card) => ({ ...card }))
   let added = 0
   let duplicated = 0
   let skipped = 0
+  let cardsAdded = 0
+  let cardsInferred = 0
+  let paymentsAdded = 0
+  let recurringsAdded = 0
+  let budgetsUpdated = false
+
+  for (const row of extras.cards ?? []) {
+    if (!row) {
+      skipped += 1
+      continue
+    }
+    if (cards.some((card) => sameName(card.nombre, row.nombre))) continue
+    cards.push({
+      id: createId(),
+      nombre: row.nombre.trim(),
+      limite: roundMoney(row.limite),
+      corte: row.corte,
+      pago: row.pago,
+    })
+    cardsAdded += 1
+  }
+
+  const cardFor = (name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) return undefined
+    const found = cards.find((card) => sameName(card.nombre, trimmed))
+    if (found) return found
+    const card: Card = { id: createId(), nombre: trimmed, limite: 0, corte: 1, pago: 20 }
+    cards.push(card)
+    cardsAdded += 1
+    cardsInferred += 1
+    return card
+  }
 
   for (const row of movements) {
     if (!row) {
       skipped += 1
       continue
     }
-    const options = categoriesFor(row.tipo, { movements: next, budgets: current.budgets })
+    const options = categoriesFor(row.tipo, { ...current, movements: next })
     const normalized: ParsedMovement = {
       fecha: row.fecha,
       tipo: row.tipo,
       categoria: canonical(row.categoria, options),
       monto: roundMoney(row.monto),
       nota: row.nota.trim(),
+      metodo: row.metodo,
+      tarjeta: row.tarjeta,
     }
     const key = movementKey(normalized)
     if (seen.has(key)) {
@@ -337,23 +606,38 @@ export function applyImport(
       continue
     }
     seen.add(key)
-    next.push({ ...normalized, id: createId() })
+    const card = row.tipo === 'gasto' && row.metodo === 'tarjeta' ? cardFor(row.tarjeta) : undefined
+    next.push({
+      id: createId(),
+      fecha: normalized.fecha,
+      tipo: normalized.tipo,
+      categoria: normalized.categoria,
+      monto: normalized.monto,
+      nota: normalized.nota,
+      metodo: row.metodo,
+      ...(card ? { tarjetaId: card.id } : {}),
+    })
     added += 1
   }
 
-  let nextBudgets = current.budgets.map((budget) => ({ ...budget }))
-  let budgetsUpdated = false
+  const nextBudgets = current.budgets.map((budget) => ({ ...budget }))
   if (budgets) {
     for (const row of budgets) {
       if (!row) {
         skipped += 1
         continue
       }
-      const options = categoriesFor('gasto', { movements: next, budgets: nextBudgets })
+      const options = categoriesFor('gasto', { ...current, movements: next, budgets: nextBudgets })
       const categoria = canonical(row.categoria, options)
       const limite = roundMoney(row.limite)
       const index = nextBudgets.findIndex((budget) => sameName(budget.categoria, categoria))
-      if (index >= 0) {
+      if (limite <= 0) {
+        // Un límite en cero es "sin presupuesto": no se crea uno nuevo y el que había se quita.
+        if (index >= 0) {
+          nextBudgets.splice(index, 1)
+          budgetsUpdated = true
+        }
+      } else if (index >= 0) {
         if (nextBudgets[index].limite !== limite) {
           nextBudgets[index] = { categoria: nextBudgets[index].categoria, limite }
           budgetsUpdated = true
@@ -365,29 +649,134 @@ export function applyImport(
     }
   }
 
+  const nextMonthBudgets = current.monthBudgets.map((budget) => ({ ...budget }))
+  for (const row of extras.monthBudgets ?? []) {
+    if (!row) {
+      skipped += 1
+      continue
+    }
+    const options = categoriesFor('gasto', {
+      ...current,
+      movements: next,
+      budgets: nextBudgets,
+      monthBudgets: nextMonthBudgets,
+    })
+    const categoria = canonical(row.categoria, options)
+    const limite = roundMoney(row.limite)
+    const index = nextMonthBudgets.findIndex((budget) => budget.mes === row.mes && sameName(budget.categoria, categoria))
+    if (index >= 0) {
+      if (nextMonthBudgets[index].limite !== limite) {
+        nextMonthBudgets[index] = { ...nextMonthBudgets[index], limite }
+        budgetsUpdated = true
+      }
+    } else {
+      nextMonthBudgets.push({ mes: row.mes, categoria, limite })
+      budgetsUpdated = true
+    }
+  }
+
+  const rules = current.recurrings.map((rule) => ({ ...rule }))
+  for (const row of extras.recurrings ?? []) {
+    if (!row) {
+      skipped += 1
+      continue
+    }
+    const options = categoriesFor('gasto', {
+      ...current,
+      movements: next,
+      budgets: nextBudgets,
+      monthBudgets: nextMonthBudgets,
+      recurrings: rules,
+    })
+    const categoria = canonical(row.categoria, options)
+    const key = recurringKey({ nombre: row.nombre, categoria, monto: row.monto, dia: row.dia })
+    if (rules.some((rule) => recurringKey(rule) === key)) continue
+    const card = row.metodo === 'tarjeta' ? cardFor(row.tarjeta) : undefined
+    rules.push({
+      id: createId(),
+      nombre: row.nombre.trim(),
+      categoria,
+      monto: roundMoney(row.monto),
+      dia: row.dia,
+      metodo: row.metodo,
+      ...(card ? { tarjetaId: card.id } : {}),
+      activo: row.activo,
+      ultimo: row.ultimo ?? shiftMonth(today.slice(0, 7), -1),
+    })
+    recurringsAdded += 1
+  }
+
+  const payments = current.payments.map((payment) => ({ ...payment }))
+  const seenPayments = new Set(payments.map((payment) => paymentKey(payment.tarjetaId, payment.fecha, payment.monto)))
+  for (const row of extras.payments ?? []) {
+    if (!row) {
+      skipped += 1
+      continue
+    }
+    const card = cardFor(row.tarjeta)
+    if (!card) {
+      skipped += 1
+      continue
+    }
+    const key = paymentKey(card.id, row.fecha, row.monto)
+    if (seenPayments.has(key)) continue
+    seenPayments.add(key)
+    payments.push({ id: createId(), tarjetaId: card.id, fecha: row.fecha, monto: roundMoney(row.monto) })
+    paymentsAdded += 1
+  }
+
   return {
-    data: { movements: next, budgets: nextBudgets },
+    data: {
+      movements: next,
+      budgets: nextBudgets,
+      monthBudgets: nextMonthBudgets,
+      recurrings: rules,
+      cards,
+      payments,
+    },
     added,
     duplicated,
     skipped,
     budgetsUpdated,
+    cardsAdded,
+    cardsInferred,
+    paymentsAdded,
+    recurringsAdded,
   }
 }
 
-export function importMessage(result: Pick<ImportOutcome, 'added' | 'duplicated' | 'skipped' | 'budgetsUpdated'>): string {
-  if (result.added === 0 && result.duplicated === 0 && result.skipped === 0) {
-    return result.budgetsUpdated ? 'Presupuesto actualizado.' : 'El archivo no traía movimientos nuevos.'
-  }
+type MessageInput = Pick<ImportOutcome, 'added' | 'duplicated' | 'skipped' | 'budgetsUpdated'> &
+  Partial<Pick<ImportOutcome, 'cardsAdded' | 'cardsInferred' | 'paymentsAdded' | 'recurringsAdded'>>
+
+export function importMessage(result: MessageInput): string {
+  const cards = result.cardsAdded ?? 0
+  const rules = result.recurringsAdded ?? 0
+  const payments = result.paymentsAdded ?? 0
+  const extra: string[] = []
+  if (cards === 1) extra.push('1 tarjeta nueva')
+  else if (cards > 1) extra.push(`${cards} tarjetas nuevas`)
+  if (rules === 1) extra.push('1 gasto fijo nuevo')
+  else if (rules > 1) extra.push(`${rules} gastos fijos nuevos`)
+  if (payments === 1) extra.push('1 pago de tarjeta nuevo')
+  else if (payments > 1) extra.push(`${payments} pagos de tarjeta nuevos`)
+  if (result.budgetsUpdated) extra.push('presupuesto actualizado')
+
+  const rowsEmpty = result.added === 0 && result.duplicated === 0 && result.skipped === 0
+  if (rowsEmpty && extra.length === 0) return 'El archivo no traía movimientos nuevos.'
+
   const parts: string[] = []
-  if (result.added === 1) parts.push('1 movimiento nuevo')
-  else if (result.added > 1) parts.push(`${result.added} movimientos nuevos`)
-  else parts.push('Sin movimientos nuevos')
-  if (result.duplicated === 1) parts.push('1 ya estaba')
-  else if (result.duplicated > 1) parts.push(`${result.duplicated} ya estaban`)
-  if (result.skipped === 1) parts.push('1 fila no se pudo leer')
-  else if (result.skipped > 1) parts.push(`${result.skipped} filas no se pudieron leer`)
-  if (result.budgetsUpdated) parts.push('presupuesto actualizado')
-  return parts.map((part) => part.charAt(0).toLocaleUpperCase('es-MX') + part.slice(1)).join('. ') + '.'
+  if (!rowsEmpty) {
+    if (result.added === 1) parts.push('1 movimiento nuevo')
+    else if (result.added > 1) parts.push(`${result.added} movimientos nuevos`)
+    else parts.push('Sin movimientos nuevos')
+    if (result.duplicated === 1) parts.push('1 ya estaba')
+    else if (result.duplicated > 1) parts.push(`${result.duplicated} ya estaban`)
+    if (result.skipped === 1) parts.push('1 fila no se pudo leer')
+    else if (result.skipped > 1) parts.push(`${result.skipped} filas no se pudieron leer`)
+  }
+  parts.push(...extra)
+  const text = parts.map((part) => part.charAt(0).toLocaleUpperCase('es-MX') + part.slice(1)).join('. ') + '.'
+  return (result.cardsInferred ?? 0) > 0 ? `${text} Revisa el corte y el pago de las tarjetas nuevas.` : text
 }
 
 export function excelText(value: string): string {
@@ -486,21 +875,99 @@ function pick(row: Record<string, unknown>, keys: string[]): unknown {
   return undefined
 }
 
+function textOf(value: unknown): string {
+  return value == null ? '' : readText(String(value))
+}
+
+function parseDay(value: unknown, fallback: number | null): number | null {
+  if (value == null) return fallback
+  const text = String(value).trim()
+  if (text === '') return fallback
+  const day = Number(text)
+  if (!Number.isInteger(day) || day < 1 || day > 31) return null
+  return day
+}
+
+function parseBool(value: unknown, fallback: boolean): boolean {
+  if (value == null) return fallback
+  if (typeof value === 'boolean') return value
+  const text = normalizeKey(String(value))
+  if (['si', 'sí', 'true', '1', 'activo', 'yes'].includes(text)) return true
+  if (['no', 'false', '0', 'pausado', 'inactivo'].includes(text)) return false
+  return fallback
+}
+
+function parseMes(value: unknown): string | null {
+  if (value == null) return null
+  const match = String(value).trim().match(/^(\d{4})-(\d{2})/)
+  if (!match) return null
+  const month = Number(match[2])
+  if (month < 1 || month > 12) return null
+  return `${match[1]}-${match[2]}`
+}
+
 export function movementFromRow(row: Record<string, unknown>): ParsedMovement | null {
   const fecha = parseFecha(pick(row, ['fecha', 'date', 'dia']))
   const tipo = parseTipo(pick(row, ['tipo', 'type']))
-  const categoria = readText(pick(row, ['categoria', 'category']) == null ? '' : String(pick(row, ['categoria', 'category'])))
+  const categoria = textOf(pick(row, ['categoria', 'category']))
   const monto = parseMonto(pick(row, ['monto', 'importe', 'amount', 'cantidad']))
-  const nota = readText(pick(row, ['nota', 'notas', 'note', 'descripcion']) == null ? '' : String(pick(row, ['nota', 'notas', 'note', 'descripcion'])))
+  const nota = textOf(pick(row, ['nota', 'notas', 'note', 'descripcion']))
+  const tarjeta = textOf(pick(row, ['tarjeta', 'card']))
+  const metodo = parseMetodo(pick(row, ['metodo', 'metodo de pago', 'payment'])) ?? (tarjeta ? 'tarjeta' : 'efectivo')
   if (!fecha || !tipo || !categoria || monto == null || monto <= 0) return null
-  return { fecha, tipo, categoria, monto: roundMoney(monto), nota }
+  return { fecha, tipo, categoria, monto: roundMoney(monto), nota, metodo, tarjeta: metodo === 'tarjeta' ? tarjeta : '' }
 }
 
 export function budgetFromRow(row: Record<string, unknown>): Budget | null {
-  const categoria = readText(pick(row, ['categoria', 'category']) == null ? '' : String(pick(row, ['categoria', 'category'])))
+  const categoria = textOf(pick(row, ['categoria', 'category']))
   const limite = parseMonto(pick(row, ['limite', 'limit', 'presupuesto']))
   if (!categoria || limite == null || limite < 0) return null
   return { categoria, limite: roundMoney(limite) }
+}
+
+export function monthBudgetFromRow(row: Record<string, unknown>): MonthBudget | null {
+  const mes = parseMes(pick(row, ['mes', 'month']))
+  const categoria = textOf(pick(row, ['categoria', 'category']))
+  const limite = parseMonto(pick(row, ['limite', 'limit', 'presupuesto']))
+  if (!mes || !categoria || limite == null || limite < 0) return null
+  return { mes, categoria, limite: roundMoney(limite) }
+}
+
+export function cardFromRow(row: Record<string, unknown>): ParsedCard | null {
+  const nombre = textOf(pick(row, ['nombre', 'tarjeta', 'name', 'card']))
+  const limite = parseMonto(pick(row, ['limite', 'limit'])) ?? 0
+  const corte = parseDay(pick(row, ['corte', 'dia de corte', 'cut']), 1)
+  const pago = parseDay(pick(row, ['pago', 'dia de pago', 'due']), 20)
+  if (!nombre || corte == null || pago == null) return null
+  return { nombre, limite: roundMoney(limite), corte, pago }
+}
+
+export function paymentFromRow(row: Record<string, unknown>): ParsedPayment | null {
+  const fecha = parseFecha(pick(row, ['fecha', 'date']))
+  const tarjeta = textOf(pick(row, ['tarjeta', 'card', 'nombre']))
+  const monto = parseMonto(pick(row, ['monto', 'importe', 'amount']))
+  if (!fecha || !tarjeta || monto == null || monto <= 0) return null
+  return { fecha, tarjeta, monto: roundMoney(monto) }
+}
+
+export function recurringFromRow(row: Record<string, unknown>): ParsedRecurring | null {
+  const nombre = textOf(pick(row, ['nombre', 'nota', 'concepto', 'name']))
+  const categoria = textOf(pick(row, ['categoria', 'category']))
+  const monto = parseMonto(pick(row, ['monto', 'importe', 'amount']))
+  const dia = parseDay(pick(row, ['dia', 'day']), null)
+  const tarjeta = textOf(pick(row, ['tarjeta', 'card']))
+  const metodo = parseMetodo(pick(row, ['metodo', 'metodo de pago'])) ?? (tarjeta ? 'tarjeta' : 'efectivo')
+  if (!nombre || !categoria || monto == null || monto <= 0 || dia == null) return null
+  return {
+    nombre,
+    categoria,
+    monto: roundMoney(monto),
+    dia,
+    metodo,
+    tarjeta: metodo === 'tarjeta' ? tarjeta : '',
+    activo: parseBool(pick(row, ['activo', 'active']), true),
+    ultimo: parseMes(pick(row, ['ultimo', 'last'])),
+  }
 }
 
 export function classifyHeaders(headers: string[]): 'movements' | 'budgets' | 'unknown' {
@@ -602,7 +1069,12 @@ function csvCell(value: string): string {
   return safe
 }
 
-export function toCsv(movements: Movement[]): string {
+export function cardName(cards: Card[], tarjetaId?: string): string {
+  if (!tarjetaId) return ''
+  return cards.find((card) => card.id === tarjetaId)?.nombre ?? ''
+}
+
+export function toCsv(movements: Movement[], cards: Card[] = []): string {
   const lines = [MOVEMENT_HEADERS.join(',')]
   const sorted = movements.slice().sort((a, b) => a.fecha.localeCompare(b.fecha) || a.id.localeCompare(b.id))
   for (const movement of sorted) {
@@ -613,6 +1085,8 @@ export function toCsv(movements: Movement[]): string {
         csvCell(movement.categoria),
         roundMoney(movement.monto).toFixed(2),
         csvCell(movement.nota),
+        metodoOf(movement),
+        csvCell(cardName(cards, movement.tarjetaId)),
       ].join(','),
     )
   }
