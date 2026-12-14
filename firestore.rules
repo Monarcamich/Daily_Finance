@@ -1,0 +1,18 @@
+rules_version = '2';
+
+// Pega estas reglas en Firebase Console → Firestore Database → Reglas (o despliégalas
+// con `firebase deploy --only firestore:rules`).
+// Cada persona solo puede leer y escribir lo que cuelga de su propio uid:
+//   users/{uid}/finance/data
+// Todo lo demás queda cerrado.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid}/finance/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

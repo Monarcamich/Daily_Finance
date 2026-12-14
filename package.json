@@ -7,9 +7,10 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types src/domain.test.ts && node --experimental-strip-types src/workbook.test.ts && node --experimental-strip-types src/features.test.ts"
+    "test": "node --experimental-strip-types src/domain.test.ts && node --experimental-strip-types src/workbook.test.ts && node --experimental-strip-types src/features.test.ts && node --experimental-strip-types src/sync.test.ts"
   },
   "dependencies": {
+    "firebase": "^13.5.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "xlsx": "^0.18.5"
