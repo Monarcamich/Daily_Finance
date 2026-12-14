@@ -35,10 +35,13 @@ import {
   type Metodo,
   type Movement,
   type MovementType,
+  type FinanceData,
 } from './domain'
 import { downloadFile } from './download'
 import { applyRecurring } from './recurring'
-import { loadData, saveData } from './storage'
+import { loadData, parseData, saveData } from './storage'
+import { extractBackup, toBackupJson } from './sync'
+import { SYNC_LABEL, useCloudSync } from './useCloudSync'
 import { applyTheme, readTheme, storeTheme, systemTheme, THEME_KEY, type Theme } from './theme'
 import { buildWorkbook, readFinanceFile } from './workbook'
 
@@ -100,6 +103,7 @@ export function App() {
   const [draft, setDraft] = useState<Draft | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
+  const [restoreCandidate, setRestoreCandidate] = useState<FinanceData | null>(null)
   const [notice, setNotice] = useState<Notice | null>(() =>
     boot.created > 0 ? { id: Date.now(), text: fixedMessage(boot.created) } : null,
   )
@@ -149,6 +153,8 @@ export function App() {
   const notify = useCallback((text: string) => {
     setNotice({ id: Date.now(), text })
   }, [])
+
+  const cloud = useCloudSync({ data, setData, notify })
 
   const closeDialog = useCallback(() => {
     setDraft(null)
@@ -309,6 +315,34 @@ export function App() {
     downloadFile('movimientos.csv', new Blob([toCsv(data.movements, data.cards)], { type: 'text/csv;charset=utf-8' }))
   }
 
+  function exportBackup(target: EventTarget | null) {
+    closeMenu(target)
+    const stamp = today
+    downloadFile(`mis-finanzas-copia-${stamp}.json`, new Blob([toBackupJson(data)], { type: 'application/json' }))
+  }
+
+  async function onRestoreFile(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget
+    const file = input.files?.[0]
+    const menu = input.closest('details')
+    input.value = ''
+    if (menu) menu.open = false
+    if (!file) return
+    const restored = parseData(extractBackup(await file.text()))
+    if (!restored) {
+      notify('No pude leer esa copia. Usa un archivo .json guardado desde esta app.')
+      return
+    }
+    setRestoreCandidate(restored)
+  }
+
+  function confirmRestore() {
+    if (!restoreCandidate) return
+    setData(restoreCandidate)
+    setRestoreCandidate(null)
+    notify('Copia restaurada.')
+  }
+
   function exportExcel(target: EventTarget | null) {
     closeMenu(target)
     const bytes = buildWorkbook(data)
@@ -327,6 +361,27 @@ export function App() {
         <h1>Mis Finanzas</h1>
         <MonthSwitcher month={month} today={today} movements={data.movements} onChange={setMonth} />
         <div className="actions">
+          <div className="account" aria-label="Cuenta y sincronización">
+            {!cloud.user ? (
+              cloud.ready ? (
+                <button type="button" className="button ghost" onClick={() => void cloud.signIn()}>
+                  Entrar con Google
+                </button>
+              ) : null
+            ) : (
+              <>
+                <span className="account-mail" title={cloud.user.email}>
+                  {cloud.user.email}
+                </span>
+                <span className={`sync-state ${cloud.status}`} role="status">
+                  {SYNC_LABEL[cloud.status]}
+                </span>
+                <button type="button" className="button ghost" onClick={() => void cloud.signOut()}>
+                  Cerrar sesión
+                </button>
+              </>
+            )}
+          </div>
           <button
             type="button"
             className="icon-toggle"
@@ -358,6 +413,16 @@ export function App() {
                 Excel
                 <small>Movimientos, presupuestos, fijos y tarjetas</small>
               </button>
+              <p className="export-note">Copia de seguridad</p>
+              <button type="button" onClick={(event) => exportBackup(event.currentTarget)}>
+                Guardar copia
+                <small>Todo en un archivo .json</small>
+              </button>
+              <label className="menu-file">
+                Restaurar copia
+                <small>Reemplaza lo que tienes por un archivo .json</small>
+                <input className="sr-only" type="file" accept=".json,application/json" onChange={onRestoreFile} />
+              </label>
             </div>
           </details>
           <button type="button" className="button primary" onClick={openCreate}>
@@ -602,6 +667,15 @@ export function App() {
           onChange={updateDraft}
           onClose={closeDialog}
           onSubmit={saveDraft}
+        />
+      ) : null}
+      {restoreCandidate ? (
+        <Confirm
+          title="¿Restaurar esta copia?"
+          message={`Reemplazará todo lo que tienes ahora por la copia: ${restoreCandidate.movements.length} movimientos, ${restoreCandidate.cards.length} tarjetas y ${restoreCandidate.recurrings.length} gastos fijos.${cloud.user ? ' Como tienes sesión, también se actualizará en la nube.' : ''} No se puede deshacer.`}
+          confirmLabel="Restaurar"
+          onConfirm={confirmRestore}
+          onCancel={() => setRestoreCandidate(null)}
         />
       ) : null}
       {pendingMovement ? (

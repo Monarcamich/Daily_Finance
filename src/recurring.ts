@@ -20,7 +20,7 @@ const MAX_CATCH_UP_MONTHS = 36
 export function applyRecurring(
   data: FinanceData,
   today: string,
-  createId: () => string = () => crypto.randomUUID(),
+  createId?: () => string,
 ): RecurringResult {
   const currentKey = today.slice(0, 7)
   const seen = new Set(data.movements.map(movementKey))
@@ -36,7 +36,9 @@ export function applyRecurring(
       const fecha = dayInMonth(cursor, rule.dia)
       if (fecha > today) break
       const movement: Movement = {
-        id: createId(),
+        // Sin generador, el id sale de la regla y el mes: dos dispositivos que anoten el mismo
+        // gasto fijo producen el mismo movimiento y no se duplica al sincronizar.
+        id: createId ? createId() : `${rule.id}:${cursor}`,
         fecha,
         tipo: 'gasto',
         categoria: rule.categoria,

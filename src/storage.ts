@@ -138,38 +138,44 @@ function cleanMovement(movement: Movement): Movement {
   }
 }
 
+/** Valida y limpia datos de cualquier origen (localStorage, nube o copia JSON). Devuelve null si no tienen forma de datos. */
+export function parseData(value: unknown): FinanceData | null {
+  if (!isObject(value)) return null
+  const parsed = value
+  if (!Array.isArray(parsed.movements) || !Array.isArray(parsed.budgets)) return null
+  return {
+    movements: parsed.movements.filter(isMovement).map(cleanMovement),
+    budgets: mergeBudgets(parsed.budgets.filter(isBudget)),
+    monthBudgets: list(parsed.monthBudgets)
+      .filter(isMonthBudget)
+      .map((budget) => ({ mes: budget.mes, categoria: budget.categoria.trim(), limite: roundMoney(budget.limite) })),
+    recurrings: list(parsed.recurrings)
+      .filter(isRecurring)
+      .map((rule) => ({
+        id: rule.id,
+        nombre: rule.nombre,
+        categoria: rule.categoria,
+        monto: roundMoney(rule.monto),
+        dia: rule.dia,
+        metodo: parseMetodo(rule.metodo) ?? 'efectivo',
+        ...(typeof rule.tarjetaId === 'string' ? { tarjetaId: rule.tarjetaId } : {}),
+        activo: rule.activo,
+        ultimo: rule.ultimo,
+      })),
+    cards: list(parsed.cards)
+      .filter(isCard)
+      .map((card) => ({ ...card, limite: roundMoney(card.limite) })),
+    payments: list(parsed.payments)
+      .filter(isPayment)
+      .map((payment) => ({ ...payment, monto: roundMoney(payment.monto) })),
+  }
+}
+
 export function loadData(): FinanceData {
   try {
     const raw = localStorage.getItem(KEY)
     if (!raw) return defaultData()
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    if (!Array.isArray(parsed.movements) || !Array.isArray(parsed.budgets)) return defaultData()
-    return {
-      movements: parsed.movements.filter(isMovement).map(cleanMovement),
-      budgets: mergeBudgets(parsed.budgets.filter(isBudget)),
-      monthBudgets: list(parsed.monthBudgets)
-        .filter(isMonthBudget)
-        .map((budget) => ({ mes: budget.mes, categoria: budget.categoria.trim(), limite: roundMoney(budget.limite) })),
-      recurrings: list(parsed.recurrings)
-        .filter(isRecurring)
-        .map((rule) => ({
-          id: rule.id,
-          nombre: rule.nombre,
-          categoria: rule.categoria,
-          monto: roundMoney(rule.monto),
-          dia: rule.dia,
-          metodo: parseMetodo(rule.metodo) ?? 'efectivo',
-          ...(typeof rule.tarjetaId === 'string' ? { tarjetaId: rule.tarjetaId } : {}),
-          activo: rule.activo,
-          ultimo: rule.ultimo,
-        })),
-      cards: list(parsed.cards)
-        .filter(isCard)
-        .map((card) => ({ ...card, limite: roundMoney(card.limite) })),
-      payments: list(parsed.payments)
-        .filter(isPayment)
-        .map((payment) => ({ ...payment, monto: roundMoney(payment.monto) })),
-    }
+    return parseData(JSON.parse(raw)) ?? defaultData()
   } catch {
     return defaultData()
   }
@@ -177,4 +183,15 @@ export function loadData(): FinanceData {
 
 export function saveData(data: FinanceData) {
   localStorage.setItem(KEY, JSON.stringify(data))
+}
+
+const BEFORE_CLOUD_KEY = 'mis-finanzas-antes-de-nube'
+
+/** Guarda lo que había en este dispositivo antes de reemplazarlo con los datos de la nube. */
+export function saveLocalSnapshot(data: FinanceData) {
+  try {
+    localStorage.setItem(BEFORE_CLOUD_KEY, JSON.stringify({ guardado: new Date().toISOString(), data }))
+  } catch {
+    // Si no cabe, no se bloquea la sincronización.
+  }
 }
